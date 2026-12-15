@@ -9,7 +9,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 
 /** Thin wrapper over Android TextToSpeech. Voices come from whatever engine is installed. */
-class TtsManager(ctx: Context) {
+class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
     private val main = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var queued: (() -> Unit)? = null
@@ -25,9 +25,14 @@ class TtsManager(ctx: Context) {
     init {
         tts = TextToSpeech(ctx.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                val usage = if (useCommunication) {
+                    AudioAttributes.USAGE_VOICE_COMMUNICATION
+                } else {
+                    AudioAttributes.USAGE_MEDIA
+                }
                 tts?.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(usage)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )

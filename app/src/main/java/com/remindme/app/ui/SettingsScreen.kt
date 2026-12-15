@@ -194,7 +194,7 @@ fun SettingsScreen(vm: MainViewModel) {
 
         Spacer(Modifier.height(24.dp))
         Text(
-            "OM 1.1.0",
+            "OM 1.2.0",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

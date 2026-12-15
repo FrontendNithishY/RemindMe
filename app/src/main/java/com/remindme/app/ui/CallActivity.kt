@@ -1,6 +1,7 @@
 package com.remindme.app.ui
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.Ringtone
@@ -18,7 +19,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,11 +35,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +57,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,7 +78,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * In-app simulated incoming call. It is NOT a telephone call and never touches call audio.
+ * In-app simulated incoming call. It is NOT a telephone call and supports switching playback
+ * between the device Speaker and Receiver (earpiece).
  * Voice-type reminders open this screen already "answered" and start speaking immediately.
  */
 class CallActivity : ComponentActivity() {
@@ -88,6 +96,8 @@ class CallActivity : ComponentActivity() {
     private var reminder by mutableStateOf<Reminder?>(null)
     private var phase by mutableStateOf(Phase.LOADING)
     private var playing by mutableStateOf(false)
+    private var useSpeaker by mutableStateOf(true)
+    private var ownCommunicationMode = false
     private var note by mutableStateOf<String?>(null)
 
     private val player = AudioPlayer()
@@ -142,10 +152,59 @@ class CallActivity : ComponentActivity() {
         }
     }
 
-    private fun inPhoneCall(): Boolean {
+    private fun inRealPhoneCall(): Boolean {
         val m = getSystemService(AudioManager::class.java).mode
-        return m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_IN_COMMUNICATION ||
-            m == AudioManager.MODE_RINGTONE
+        if (m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_RINGTONE) return true
+        return m == AudioManager.MODE_IN_COMMUNICATION && !ownCommunicationMode
+    }
+
+    private fun applyAudioRoute(speaker: Boolean) {
+        val am = getSystemService(AudioManager::class.java)
+        runCatching {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            ownCommunicationMode = true
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val targetType = if (speaker) {
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                } else {
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                val dev = am.availableCommunicationDevices.firstOrNull { it.type == targetType }
+                if (dev != null) {
+                    am.setCommunicationDevice(dev)
+                    if (note?.startsWith("Earpiece not available") == true) note = null
+                } else if (!speaker) {
+                    note = "Earpiece not available on this device; using default audio."
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speaker
+            }
+        }
+    }
+
+    private fun releaseAudioRoute() {
+        if (!ownCommunicationMode) return
+        val am = getSystemService(AudioManager::class.java)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
+            am.mode = AudioManager.MODE_NORMAL
+        }
+        ownCommunicationMode = false
+        volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+    }
+
+    private fun setAudioOutput(speaker: Boolean) {
+        useSpeaker = speaker
+        if (phase == Phase.ANSWERED) {
+            applyAudioRoute(speaker)
+        }
     }
 
     private fun startRinging(r: Reminder) {
@@ -153,7 +212,7 @@ class CallActivity : ComponentActivity() {
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, RING_TIMEOUT_MS)
         // Stay silent if the user is on a real call; the screen is still shown.
-        if (inPhoneCall()) {
+        if (inRealPhoneCall()) {
             note = "A phone call is in progress. Ringtone muted."
             return
         }
@@ -205,7 +264,7 @@ class CallActivity : ComponentActivity() {
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -228,10 +287,11 @@ class CallActivity : ComponentActivity() {
         val r = reminder ?: return
         stopPlayback()
         note = null
-        if (inPhoneCall()) {
+        if (inRealPhoneCall()) {
             note = "A phone call is in progress, so audio was not played."
             return
         }
+        applyAudioRoute(useSpeaker)
         if (!requestFocus()) {
             note = "Another app is using audio right now. Tap Replay to try again."
             return
@@ -239,10 +299,10 @@ class CallActivity : ComponentActivity() {
         val path = r.recordingPath
         if (path != null && File(path).exists()) {
             playing = true
-            player.play(path) { onFinished() }
+            player.play(path, useCommunication = true) { onFinished() }
         } else if (r.speechText.isNotBlank()) {
             playing = true
-            val t = tts ?: TtsManager(this).also { tts = it }
+            val t = tts ?: TtsManager(this, useCommunication = true).also { tts = it }
             t.speak(r.speechText, r.voiceName, r.speechSpeed, r.speechPitch) {
                 if (t.failed) note = "Text-to-speech is not available on this device."
                 onFinished()
@@ -269,6 +329,7 @@ class CallActivity : ComponentActivity() {
     private fun stopEverything() {
         stopRinging()
         stopPlayback()
+        releaseAudioRoute()
     }
 
     /** Ends the call. Repeating reminders with remaining occurrences keep their schedule. */
@@ -326,9 +387,9 @@ class CallActivity : ComponentActivity() {
                 if (phase == Phase.RINGING) "Incoming reminder" else "Reminder",
                 fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(48.dp))
+            Spacer(Modifier.height(40.dp))
             Pulse(active = phase == Phase.RINGING || playing, isMurugar = isMurugar)
-            Spacer(Modifier.height(48.dp))
+            Spacer(Modifier.height(40.dp))
             Text(
                 r?.title ?: "",
                 fontSize = 28.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
@@ -361,6 +422,14 @@ class CallActivity : ComponentActivity() {
                 Text(it, fontSize = 13.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.weight(1f))
+
+            if (phase == Phase.RINGING || phase == Phase.ANSWERED) {
+                AudioRouteSelector(
+                    useSpeaker = useSpeaker,
+                    onSelect = { setAudioOutput(it) }
+                )
+                Spacer(Modifier.height(18.dp))
+            }
 
             if (phase == Phase.RINGING) {
                 Row(
@@ -422,6 +491,71 @@ class CallActivity : ComponentActivity() {
                     showSnoozeDialog = false
                     snoozeCall(mins)
                 }
+            )
+        }
+    }
+
+    @Composable
+    private fun AudioRouteSelector(useSpeaker: Boolean, onSelect: (Boolean) -> Unit) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AudioRouteOption(
+                    label = "Receiver",
+                    iconRes = R.drawable.ic_earpiece,
+                    selected = !useSpeaker,
+                    onClick = { onSelect(false) },
+                    modifier = Modifier.weight(1f)
+                )
+                AudioRouteOption(
+                    label = "Speaker",
+                    iconRes = R.drawable.ic_speaker,
+                    selected = useSpeaker,
+                    onClick = { onSelect(true) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun AudioRouteOption(
+        label: String,
+        iconRes: Int,
+        selected: Boolean,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        val bg = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+        val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            modifier = modifier
+                .clip(RoundedCornerShape(24.dp))
+                .background(bg)
+                .clickable(onClick = onClick)
+                .padding(vertical = 10.dp, horizontal = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                label,
+                color = fg,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             )
         }
     }

@@ -8,13 +8,18 @@ class AudioPlayer {
 
     val isPlaying get() = runCatching { mp?.isPlaying == true }.getOrDefault(false)
 
-    fun play(path: String, onDone: () -> Unit) {
+    fun play(path: String, useCommunication: Boolean = false, onDone: () -> Unit) {
         stop()
         val p = MediaPlayer()
         try {
+            val usage = if (useCommunication) {
+                AudioAttributes.USAGE_VOICE_COMMUNICATION
+            } else {
+                AudioAttributes.USAGE_MEDIA
+            }
             p.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
