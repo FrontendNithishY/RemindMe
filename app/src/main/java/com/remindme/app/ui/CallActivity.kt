@@ -30,12 +30,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,11 +51,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import com.remindme.app.R
 import com.remindme.app.RemindMeApp
 import com.remindme.app.audio.AudioPlayer
 import com.remindme.app.audio.TtsManager
@@ -61,6 +66,7 @@ import com.remindme.app.data.Repeat
 import com.remindme.app.data.SettingsStore
 import com.remindme.app.data.Status
 import com.remindme.app.sched.Notifier
+import com.remindme.app.sched.ReminderScheduler
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -96,10 +102,18 @@ class CallActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val settingsStore = remember { SettingsStore(this@CallActivity) }
+            val theme by settingsStore.theme.collectAsState(initial = AppTheme.LIGHT)
             val is24h by settingsStore.is24h.collectAsState(initial = false)
-            MaterialTheme(colorScheme = schemeFor(AppTheme.MIDNIGHT)) {
+            val defaultSnooze by settingsStore.snoozeMinutes.collectAsState(initial = 5)
+            val callTheme = if (theme == AppTheme.MURUGAR || !theme.isLight) theme else AppTheme.MIDNIGHT
+
+            MaterialTheme(colorScheme = schemeFor(callTheme)) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                    CallContent(is24h)
+                    CallContent(
+                        is24h = is24h,
+                        defaultSnooze = defaultSnooze,
+                        isMurugar = theme == AppTheme.MURUGAR
+                    )
                 }
             }
         }
@@ -173,6 +187,19 @@ class CallActivity : ComponentActivity() {
         play()
     }
 
+    private fun snoozeCall(minutes: Int) {
+        stopEverything()
+        val r = reminder
+        if (r == null) {
+            finish()
+            return
+        }
+        lifecycleScope.launch {
+            ReminderScheduler.applySnooze(this@CallActivity, repo, r, minutes)
+            finish()
+        }
+    }
+
     private fun requestFocus(): Boolean {
         val am = getSystemService(AudioManager::class.java)
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -244,7 +271,7 @@ class CallActivity : ComponentActivity() {
         stopPlayback()
     }
 
-    /** Ends the call. Repeating reminders keep their schedule; one-off ones get [status]. */
+    /** Ends the call. Repeating reminders with remaining occurrences keep their schedule. */
     private fun finishCall(status: String) {
         stopEverything()
         val r = reminder
@@ -254,7 +281,14 @@ class CallActivity : ComponentActivity() {
         }
         Notifier.cancel(this, r.id)
         lifecycleScope.launch {
-            if (r.repeatType == Repeat.NEVER) repo.setStatus(r.id, status)
+            val now = System.currentTimeMillis()
+            val isFinalOccurrence = r.repeatType == Repeat.NEVER ||
+                (r.repeatLimit > 0 && r.repeatCount >= r.repeatLimit)
+            if (isFinalOccurrence) {
+                repo.update(r.copy(status = status, snoozeTriggerAt = null, updatedAt = now))
+            } else {
+                repo.update(r.copy(snoozeTriggerAt = null, updatedAt = now))
+            }
             finish()
         }
     }
@@ -267,21 +301,33 @@ class CallActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun CallContent(is24h: Boolean) {
+    private fun CallContent(is24h: Boolean, defaultSnooze: Int, isMurugar: Boolean) {
         val r = reminder
+        var showSnoozeDialog by remember { mutableStateOf(false) }
+
         BackHandler { finishCall(Status.DISMISSED) }
         Column(
             Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 32.dp, vertical = 48.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Remind Me", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isMurugar) {
+                    MurugarVelBadge(18.dp)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    stringResource(R.string.app_name),
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 if (phase == Phase.RINGING) "Incoming reminder" else "Reminder",
                 fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(48.dp))
-            Pulse(active = phase == Phase.RINGING || playing)
+            Pulse(active = phase == Phase.RINGING || playing, isMurugar = isMurugar)
             Spacer(Modifier.height(48.dp))
             Text(
                 r?.title ?: "",
@@ -294,6 +340,14 @@ class CallActivity : ComponentActivity() {
                     "${fmtDate(r.triggerAt)} · ${fmtTime(r.triggerAt, is24h)}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (r.repeatType != Repeat.NEVER && r.repeatLimit > 0) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Repeat ${r.repeatCount}/${r.repeatLimit}",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 if (r.description.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -311,21 +365,34 @@ class CallActivity : ComponentActivity() {
             if (phase == Phase.RINGING) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Button(
                         onClick = { finishCall(Status.DISMISSED) },
+                        modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
                     ) { Text("Dismiss", color = Color.White) }
+                    FilledTonalButton(
+                        onClick = { snoozeCall(defaultSnooze) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Snooze ${defaultSnooze}m") }
                     Button(
                         onClick = { answer() },
+                        modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
                     ) { Text("Answer", color = Color.White) }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = {
+                    stopRinging()
+                    showSnoozeDialog = true
+                }) {
+                    Text("More snooze times")
                 }
             } else if (phase == Phase.ANSWERED) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (playing) {
                         OutlinedButton(
@@ -336,16 +403,31 @@ class CallActivity : ComponentActivity() {
                             onClick = { play() }, modifier = Modifier.weight(1f)
                         ) { Text("Replay") }
                     }
+                    FilledTonalButton(
+                        onClick = { showSnoozeDialog = true }, modifier = Modifier.weight(1f)
+                    ) { Text("Snooze") }
                     Button(
                         onClick = { finishCall(Status.COMPLETED) }, modifier = Modifier.weight(1f)
                     ) { Text("Done") }
                 }
             }
         }
+
+        if (showSnoozeDialog && r != null) {
+            SnoozeDialog(
+                reminderTitle = r.title,
+                defaultMinutes = defaultSnooze,
+                onDismiss = { showSnoozeDialog = false },
+                onSnooze = { mins ->
+                    showSnoozeDialog = false
+                    snoozeCall(mins)
+                }
+            )
+        }
     }
 
     @Composable
-    private fun Pulse(active: Boolean) {
+    private fun Pulse(active: Boolean, isMurugar: Boolean) {
         val t = rememberInfiniteTransition(label = "pulse")
         val s by t.animateFloat(
             1f, 1.6f,
@@ -362,12 +444,16 @@ class CallActivity : ComponentActivity() {
                         .background(MaterialTheme.colorScheme.primary)
                 )
             }
-            Box(
-                Modifier.size(96.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("⏰", fontSize = 40.sp)
+            if (isMurugar) {
+                MurugarMedallion(104.dp)
+            } else {
+                Box(
+                    Modifier.size(96.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("⏰", fontSize = 40.sp)
+                }
             }
         }
     }

@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,10 +61,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.IntentCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import com.remindme.app.audio.AudioPlayer
 import com.remindme.app.audio.Recorder
 import com.remindme.app.audio.TtsManager
@@ -108,6 +111,17 @@ fun EditScreen(
     var minute by remember { mutableIntStateOf(initDt.minute) }
     var type by remember { mutableStateOf(existing?.type ?: Type.NORMAL) }
     var repeat by remember { mutableStateOf(existing?.repeatType ?: Repeat.NEVER) }
+    var repeatLimit by remember { mutableIntStateOf(existing?.repeatLimit ?: 0) }
+    var customRepeatMode by remember {
+        mutableStateOf((existing?.repeatLimit ?: 0) > 0 && existing?.repeatLimit !in listOf(2, 3, 5, 10))
+    }
+    var customRepeatText by remember {
+        mutableStateOf(
+            if ((existing?.repeatLimit ?: 0) > 0 && existing?.repeatLimit !in listOf(2, 3, 5, 10))
+                existing!!.repeatLimit.toString()
+            else ""
+        )
+    }
     var ringtoneUri by remember { mutableStateOf(existing?.ringtoneUri) }
     var recordingPath by remember { mutableStateOf(existing?.recordingPath) }
     var source by remember {
@@ -243,6 +257,18 @@ fun EditScreen(
             error = "Reminders can be scheduled up to five years ahead."
             return
         }
+        val finalRepeatLimit = if (repeat == Repeat.NEVER) {
+            0
+        } else if (customRepeatMode) {
+            val parsed = customRepeatText.toIntOrNull()
+            if (parsed == null || parsed <= 0) {
+                error = "Enter a repeat count of 1 or more, or select Forever."
+                return
+            }
+            parsed.coerceIn(1, 999)
+        } else {
+            repeatLimit
+        }
         if (recState != 0) stopRecording()
         val isMessage = type != Type.NORMAL
         if (isMessage && source == Source.RECORDED && recordingPath == null) {
@@ -254,6 +280,13 @@ fun EditScreen(
             return
         }
         val finalRecording = if (isMessage && source == Source.RECORDED) recordingPath else null
+        val finalRepeatCount = if (
+            existing == null ||
+            existing.repeatType != repeat ||
+            existing.status != Status.ACTIVE ||
+            (finalRepeatLimit in 1..existing.repeatCount)
+        ) 0 else existing.repeatCount
+
         val base = existing ?: Reminder(title = "", triggerAt = 0)
         val r = base.copy(
             title = title.trim(),
@@ -268,6 +301,9 @@ fun EditScreen(
             speechSpeed = speed,
             speechPitch = pitch,
             repeatType = repeat,
+            repeatLimit = finalRepeatLimit,
+            repeatCount = finalRepeatCount,
+            snoozeTriggerAt = null,
             status = Status.ACTIVE
         )
         onSave(r, existing?.recordingPath, drafts.toList())
@@ -294,6 +330,17 @@ fun EditScreen(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             TextButton(onClick = { trySave() }) { Text("Save") }
+        }
+
+        if (existing != null && existing.isSnoozed()) {
+            existing.snoozeTriggerAt?.let { snoozeAt ->
+                Text(
+                    "Snoozed until ${fmtDate(snoozeAt)} · ${fmtTime(snoozeAt, is24h)}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                )
+            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -334,6 +381,81 @@ fun EditScreen(
                 Repeat.NEVER to "Never", Repeat.DAILY to "Daily", Repeat.WEEKLY to "Weekly",
                 Repeat.MONTHLY to "Monthly", Repeat.YEARLY to "Yearly"
             ).forEach { (k, v) -> FilterChip(repeat == k, { repeat = k }, { Text(v) }) }
+        }
+
+        if (repeat != Repeat.NEVER) {
+            Label("Number of repeats")
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !customRepeatMode && repeatLimit == 0,
+                    onClick = { customRepeatMode = false; repeatLimit = 0 },
+                    label = { Text("Forever") }
+                )
+                listOf(2, 3, 5, 10).forEach { n ->
+                    FilterChip(
+                        selected = !customRepeatMode && repeatLimit == n,
+                        onClick = { customRepeatMode = false; repeatLimit = n },
+                        label = { Text("${n}×") }
+                    )
+                }
+                FilterChip(
+                    selected = customRepeatMode,
+                    onClick = {
+                        customRepeatMode = true
+                        if (customRepeatText.isBlank()) {
+                            val seed = if (repeatLimit > 0) repeatLimit else 4
+                            customRepeatText = seed.toString()
+                            repeatLimit = seed
+                        }
+                    },
+                    label = { Text("Custom") }
+                )
+            }
+            if (customRepeatMode) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = {
+                        val next = ((customRepeatText.toIntOrNull() ?: 2) - 1).coerceIn(1, 999)
+                        customRepeatText = next.toString()
+                        repeatLimit = next
+                    }) { Text("−") }
+                    OutlinedTextField(
+                        value = customRepeatText,
+                        onValueChange = { s ->
+                            val digits = s.filter { it.isDigit() }.take(3)
+                            customRepeatText = digits
+                            digits.toIntOrNull()?.let { if (it > 0) repeatLimit = it }
+                        },
+                        modifier = Modifier.width(100.dp),
+                        singleLine = true,
+                        label = { Text("Times") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    OutlinedButton(onClick = {
+                        val next = ((customRepeatText.toIntOrNull() ?: 1) + 1).coerceIn(1, 999)
+                        customRepeatText = next.toString()
+                        repeatLimit = next
+                    }) { Text("+") }
+                }
+            }
+            val effectivePreview = if (customRepeatMode) (customRepeatText.toIntOrNull() ?: 0) else repeatLimit
+            val progressNote = if (existing != null && existing.repeatType == repeat && existing.repeatCount > 0) {
+                " (${existing.repeatCount} completed)"
+            } else ""
+            Text(
+                if (effectivePreview <= 0 && !customRepeatMode) "Repeats indefinitely$progressNote"
+                else if (effectivePreview > 0) "Triggers $effectivePreview time${if (effectivePreview == 1) "" else "s"} total$progressNote"
+                else "Enter how many times to trigger (1 - 999)",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         }
 
         Label("Type")

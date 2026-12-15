@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.remindme.app.R
 import com.remindme.app.data.Reminder
+import com.remindme.app.data.Repeat
 import com.remindme.app.data.Type
 import com.remindme.app.ui.CallActivity
 import com.remindme.app.ui.MainActivity
@@ -62,7 +63,37 @@ object Notifier {
         return id
     }
 
-    fun show(ctx: Context, r: Reminder) {
+    private fun actionRequestCode(id: Long, slot: Int): Int =
+        ((id.toInt() and 0x0FFFFFFF) * 8) + slot
+
+    private fun snoozePendingIntent(ctx: Context, id: Long, minutes: Int, slot: Int): PendingIntent {
+        val i = Intent(ctx, SnoozeReceiver::class.java)
+            .setAction(SnoozeReceiver.ACTION_SNOOZE)
+            .putExtra(ReminderScheduler.EXTRA_ID, id)
+            .putExtra(SnoozeReceiver.EXTRA_MINUTES, minutes)
+        return PendingIntent.getBroadcast(
+            ctx, actionRequestCode(id, slot), i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun statusPendingIntent(ctx: Context, id: Long, action: String, slot: Int): PendingIntent {
+        val i = Intent(ctx, SnoozeReceiver::class.java)
+            .setAction(action)
+            .putExtra(ReminderScheduler.EXTRA_ID, id)
+        return PendingIntent.getBroadcast(
+            ctx, actionRequestCode(id, slot), i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    fun show(
+        ctx: Context,
+        r: Reminder,
+        defaultSnoozeMinutes: Int = 5,
+        isSnooze: Boolean = false,
+        occurrenceNumber: Int = r.repeatCount
+    ) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) return
 
@@ -79,26 +110,52 @@ object Notifier {
         }
         tap.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pi = PendingIntent.getActivity(
-            ctx, r.id.toInt(), tap,
+            ctx, actionRequestCode(r.id, 0), tap,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
+        val baseText = when {
+            isCall && isSnooze -> "Snoozed reminder call"
+            isCall -> "Incoming reminder call"
+            r.description.isNotBlank() -> r.description
+            isSnooze -> "Snoozed reminder"
+            else -> "Reminder"
+        }
+        val repeatBadge = if (r.repeatType != Repeat.NEVER && r.repeatLimit > 0 && occurrenceNumber > 0) {
+            " ($occurrenceNumber/${r.repeatLimit})"
+        } else ""
 
         val b = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(r.title)
-            .setContentText(
-                if (isCall) "Incoming reminder call" else r.description.ifBlank { "Reminder" }
-            )
+            .setContentText("$baseText$repeatBadge")
             .setContentIntent(pi)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
 
+        val altSnooze = if (defaultSnoozeMinutes == 15) 30 else 15
+
         if (isCall) {
+            val answerIntent = Intent(ctx, CallActivity::class.java)
+                .putExtra(CallActivity.EXTRA_ID, r.id)
+                .putExtra(CallActivity.EXTRA_TRIGGER, r.triggerAt)
+                .putExtra(CallActivity.EXTRA_AUTO, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val answerPi = PendingIntent.getActivity(
+                ctx, actionRequestCode(r.id, 1), answerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
             b.setCategory(NotificationCompat.CATEGORY_CALL)
                 .setFullScreenIntent(pi, true)
                 .setTimeoutAfter(60_000)
+                .addAction(0, "Answer", answerPi)
+                .addAction(0, "Snooze ${defaultSnoozeMinutes}m", snoozePendingIntent(ctx, r.id, defaultSnoozeMinutes, 2))
+                .addAction(0, "Dismiss", statusPendingIntent(ctx, r.id, SnoozeReceiver.ACTION_DISMISS, 3))
         } else {
             b.setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .addAction(0, "Snooze ${defaultSnoozeMinutes}m", snoozePendingIntent(ctx, r.id, defaultSnoozeMinutes, 2))
+                .addAction(0, "Snooze ${altSnooze}m", snoozePendingIntent(ctx, r.id, altSnooze, 3))
+                .addAction(0, "Done", statusPendingIntent(ctx, r.id, SnoozeReceiver.ACTION_DONE, 4))
         }
         nm.notify(r.id.toInt(), b.build())
     }

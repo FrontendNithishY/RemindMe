@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
@@ -23,13 +25,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.remindme.app.R
 import com.remindme.app.data.Reminder
-import com.remindme.app.data.Repeat
 import com.remindme.app.data.Status
 import java.time.LocalDate
 
@@ -37,14 +44,21 @@ import java.time.LocalDate
 fun HomeScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit, onSettings: () -> Unit) {
     val list by vm.reminders.collectAsState()
     val is24h by vm.is24h.collectAsState()
+    val theme by vm.theme.collectAsState()
+    val defaultSnooze by vm.snoozeMinutes.collectAsState()
+    var toSnooze by remember { mutableStateOf<Reminder?>(null) }
 
     val now = System.currentTimeMillis()
     val today = LocalDate.now()
     val active = list.filter { it.status == Status.ACTIVE }
-    val overdue = active.filter { it.triggerAt < now }
-    val todayList = active.filter { it.triggerAt >= now && it.date() == today }
-    val upcoming = active.filter { it.triggerAt >= now && it.date().isAfter(today) }
+    val overdue = active.filter { it.effectiveTriggerAt(now) < now }
+    val todayList = active.filter { it.effectiveTriggerAt(now) >= now && it.effectiveDate(now) == today }
+        .sortedBy { it.effectiveTriggerAt(now) }
+    val upcoming = active.filter { it.effectiveTriggerAt(now) >= now && it.effectiveDate(now).isAfter(today) }
+        .sortedBy { it.effectiveTriggerAt(now) }
     val done = list.filter { it.status == Status.COMPLETED }.sortedByDescending { it.triggerAt }.take(5)
+
+    val isMurugar = theme == AppTheme.MURUGAR
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -55,8 +69,22 @@ fun HomeScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit, onSettings: () -> 
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isMurugar) {
+                    MurugarMedallion(44.dp)
+                    Spacer(Modifier.width(12.dp))
+                }
                 Column(Modifier.weight(1f)) {
-                    Text("Remind Me", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.app_name),
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (isMurugar) {
+                            Spacer(Modifier.width(6.dp))
+                            MurugarVelBadge(20.dp)
+                        }
+                    }
                     Text(
                         fmtDate(System.currentTimeMillis()),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -72,7 +100,14 @@ fun HomeScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit, onSettings: () -> 
 
         if (active.isEmpty() && done.isEmpty()) {
             item {
-                Column(Modifier.fillMaxWidth().padding(top = 80.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 64.dp),
+                    horizontalAlignment = if (isMurugar) Alignment.CenterHorizontally else Alignment.Start
+                ) {
+                    if (isMurugar) {
+                        MurugarMedallion(92.dp)
+                        Spacer(Modifier.height(16.dp))
+                    }
                     Text("Nothing scheduled", fontSize = 18.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -83,10 +118,22 @@ fun HomeScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit, onSettings: () -> 
             }
         }
 
-        section("Overdue", overdue, is24h, onEdit, vm)
-        section("Today", todayList, is24h, onEdit, vm)
-        section("Upcoming", upcoming, is24h, onEdit, vm)
-        section("Completed", done, is24h, onEdit, vm)
+        section("Overdue", overdue, is24h, onEdit, onSnooze = { toSnooze = it }, vm = vm)
+        section("Today", todayList, is24h, onEdit, onSnooze = { toSnooze = it }, vm = vm)
+        section("Upcoming", upcoming, is24h, onEdit, onSnooze = { toSnooze = it }, vm = vm)
+        section("Completed", done, is24h, onEdit, onSnooze = { toSnooze = it }, vm = vm)
+    }
+
+    toSnooze?.let { r ->
+        SnoozeDialog(
+            reminderTitle = r.title,
+            defaultMinutes = defaultSnooze,
+            onDismiss = { toSnooze = null },
+            onSnooze = { mins ->
+                vm.snooze(r, mins)
+                toSnooze = null
+            }
+        )
     }
 }
 
@@ -95,6 +142,7 @@ private fun LazyListScope.section(
     rows: List<Reminder>,
     is24h: Boolean,
     onEdit: (Reminder) -> Unit,
+    onSnooze: (Reminder) -> Unit,
     vm: MainViewModel
 ) {
     if (rows.isEmpty()) return
@@ -110,9 +158,18 @@ private fun LazyListScope.section(
     items(rows.size) { i ->
         val r = rows[i]
         ReminderRow(r, is24h, onClick = { onEdit(r) }) {
-            if (r.status == Status.ACTIVE) {
-                IconButton(onClick = { vm.markDone(r) }) {
-                    Icon(Icons.Filled.Check, contentDescription = "Mark done")
+            Row {
+                IconButton(onClick = { onSnooze(r) }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_snooze),
+                        contentDescription = "Snooze",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                if (r.status == Status.ACTIVE) {
+                    IconButton(onClick = { vm.markDone(r) }) {
+                        Icon(Icons.Filled.Check, contentDescription = "Mark done")
+                    }
                 }
             }
         }
@@ -127,20 +184,26 @@ fun ReminderRow(
     onClick: () -> Unit,
     trailing: @Composable () -> Unit = {}
 ) {
+    val now = System.currentTimeMillis()
+    val snoozed = r.isSnoozed(now)
+    val displayTime = r.effectiveTriggerAt(now)
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(r.title, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            val repeat = if (r.repeatType != Repeat.NEVER) " · ${r.repeatType.lowercase()}" else ""
             Text(
-                "${fmtDate(r.triggerAt)} · ${fmtTime(r.triggerAt, is24h)}",
+                if (snoozed) {
+                    "Snoozed until ${fmtDate(displayTime)} · ${fmtTime(displayTime, is24h)}"
+                } else {
+                    "${fmtDate(r.triggerAt)} · ${fmtTime(r.triggerAt, is24h)}"
+                },
                 fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (snoozed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                "${typeLabel(r.type)}$repeat · ${statusLabel(displayStatus(r))}",
+                "${typeLabel(r.type)}${repeatSummary(r)} · ${statusLabel(displayStatus(r, now))}",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -21,9 +21,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val reminders = repo.all.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val theme = store.theme.stateIn(viewModelScope, SharingStarted.Eagerly, AppTheme.LIGHT)
     val is24h = store.is24h.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val snoozeMinutes = store.snoozeMinutes.stateIn(viewModelScope, SharingStarted.Eagerly, 5)
 
     fun setTheme(t: AppTheme) = viewModelScope.launch { store.setTheme(t) }
     fun set24h(v: Boolean) = viewModelScope.launch { store.set24h(v) }
+    fun setSnoozeMinutes(m: Int) = viewModelScope.launch { store.setSnoozeMinutes(m) }
 
     /**
      * Saves a new or edited reminder, replaces its alarm, and cleans up audio files:
@@ -52,6 +54,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         drafts.forEach { runCatching { File(it).delete() } }
     }
 
+    fun snooze(r: Reminder, minutes: Int) = viewModelScope.launch {
+        ReminderScheduler.applySnooze(app, repo, r, minutes)
+    }
+
     fun delete(r: Reminder) = viewModelScope.launch {
         ReminderScheduler.cancel(app, r.id)
         Notifier.cancel(app, r.id)
@@ -61,6 +67,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun markDone(r: Reminder) = viewModelScope.launch {
         ReminderScheduler.cancel(app, r.id)
-        repo.setStatus(r.id, Status.COMPLETED)
+        Notifier.cancel(app, r.id)
+        repo.update(
+            r.copy(
+                status = Status.COMPLETED,
+                snoozeTriggerAt = null,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 }

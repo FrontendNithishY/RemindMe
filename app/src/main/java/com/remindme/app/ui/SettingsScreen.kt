@@ -8,6 +8,8 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,9 +18,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -36,18 +40,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     val ctx = LocalContext.current
     val theme by vm.theme.collectAsState()
     val is24h by vm.is24h.collectAsState()
+    val snoozeMins by vm.snoozeMinutes.collectAsState()
 
     // Re-read system state whenever the user comes back from a system settings page.
     var tick by remember { mutableIntStateOf(0) }
@@ -69,12 +74,20 @@ fun SettingsScreen(vm: MainViewModel) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
     ) {
-        Text(
-            "Settings",
+        Row(
             modifier = Modifier.padding(top = 20.dp, bottom = 16.dp),
-            fontSize = 24.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Settings",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (theme == AppTheme.MURUGAR) {
+                Spacer(Modifier.width(8.dp))
+                MurugarVelBadge(20.dp)
+            }
+        }
 
         Heading("Theme")
         AppTheme.entries.forEach { t ->
@@ -83,10 +96,45 @@ fun SettingsScreen(vm: MainViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 RadioButton(selected = theme == t, onClick = { vm.setTheme(t) })
-                Text(t.label, modifier = Modifier.weight(1f))
+                if (t == AppTheme.MURUGAR) {
+                    MurugarMedallion(28.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(t.label, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.width(4.dp))
+                            MurugarVelBadge(16.dp)
+                        }
+                        Text(
+                            "Obsidian & temple gold with Murugar Vel",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Text(t.label, modifier = Modifier.weight(1f))
+                }
                 Spacer(
                     Modifier.size(18.dp).clip(CircleShape)
                         .background(schemeFor(t).primary)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+        Spacer(Modifier.height(12.dp))
+
+        Heading("Default snooze")
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(5, 10, 15, 30).forEach { m ->
+                FilterChip(
+                    selected = snoozeMins == m,
+                    onClick = { vm.setSnoozeMinutes(m) },
+                    label = { Text("$m min") }
                 )
             }
         }
@@ -146,7 +194,7 @@ fun SettingsScreen(vm: MainViewModel) {
 
         Spacer(Modifier.height(24.dp))
         Text(
-            "Remind Me 1.0.0",
+            "OM 1.1.0",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

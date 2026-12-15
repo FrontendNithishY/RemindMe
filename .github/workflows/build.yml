@@ -53,12 +53,12 @@ jobs:
       - name: Collect APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/RemindMe-debug.apk
-          cp app/build/outputs/apk/release/app-release.apk out/RemindMe.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out/OM-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk out/OM.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RemindMe-apks
+          name: OM-apks
           path: out/*.apk
 
       - name: Publish APKs to GitHub Release
@@ -67,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" out/RemindMe.apk out/RemindMe-debug.apk \
-            --title "RemindMe Build ${{ github.run_number }}" \
+          gh release create "$TAG" out/OM.apk out/OM-debug.apk \
+            --title "OM Build ${{ github.run_number }}" \
             --notes "Automated APK build from commit ${{ github.sha }}." \
             --prerelease

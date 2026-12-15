@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -45,13 +46,15 @@ import java.util.Locale
 fun CalendarScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit) {
     val list by vm.reminders.collectAsState()
     val is24h by vm.is24h.collectAsState()
+    val theme by vm.theme.collectAsState()
 
     val minMonth = remember { YearMonth.now() }
     val maxMonth = remember { YearMonth.now().plusYears(5) }
     var month by remember { mutableStateOf(YearMonth.now()) }
     var selected by remember { mutableStateOf(LocalDate.now()) }
 
-    val byDate = list.groupBy { it.date() }
+    val now = System.currentTimeMillis()
+    val byDate = list.groupBy { it.effectiveDate(now) }
     val dayItems = byDate[selected].orEmpty()
 
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -61,13 +64,22 @@ fun CalendarScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit) {
                 onClick = { month = month.minusMonths(1) },
                 enabled = month.isAfter(minMonth)
             ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous month") }
-            Text(
-                "${month.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${month.year}",
+            Row(
                 modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium
-            )
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (theme == AppTheme.MURUGAR) {
+                    MurugarVelBadge(18.dp)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    "${month.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${month.year}",
+                    textAlign = TextAlign.Center,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
             IconButton(
                 onClick = { month = month.plusMonths(1) },
                 enabled = month.isBefore(maxMonth)

@@ -36,7 +36,7 @@ data class Reminder(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
     val description: String = "",
-    /** Next time this reminder fires, epoch millis. */
+    /** Next scheduled time this reminder fires, epoch millis. */
     val triggerAt: Long,
     val type: String = Type.NORMAL,
     val ringtoneUri: String? = null,
@@ -47,6 +47,12 @@ data class Reminder(
     val speechSpeed: Float = 1f,
     val speechPitch: Float = 1f,
     val repeatType: String = Repeat.NEVER,
+    /** Total occurrences to trigger when repeating; 0 means unlimited (forever). */
+    val repeatLimit: Int = 0,
+    /** Number of occurrences that have already triggered. */
+    val repeatCount: Int = 0,
+    /** Pending snooze trigger time in epoch millis, or null if not snoozed. */
+    val snoozeTriggerAt: Long? = null,
     val status: String = Status.ACTIVE,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
@@ -79,7 +85,7 @@ interface ReminderDao {
     suspend fun setStatus(id: Long, status: String, now: Long)
 }
 
-@Database(entities = [Reminder::class], version = 1, exportSchema = false)
+@Database(entities = [Reminder::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): ReminderDao
 }

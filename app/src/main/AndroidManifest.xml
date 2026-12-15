@@ -46,6 +46,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".sched.SnoozeReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".sched.BootReceiver"
             android:exported="true">
             <intent-filter>

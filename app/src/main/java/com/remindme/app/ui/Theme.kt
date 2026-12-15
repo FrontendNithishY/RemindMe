@@ -10,7 +10,8 @@ enum class AppTheme(val label: String, val isLight: Boolean) {
     DARK("Dark", false),
     MIDNIGHT("Midnight", false),
     OCEAN("Ocean", true),
-    SAGE("Sage", true)
+    SAGE("Sage", true),
+    MURUGAR("Murugar Vel", false)
 }
 
 private fun c(hex: Long) = Color(0xFF000000 or hex)
@@ -60,5 +61,15 @@ fun schemeFor(t: AppTheme): ColorScheme = when (t) {
         surfaceContainer = c(0xF0EDE0), surfaceContainerHigh = c(0xE6E2D2),
         secondaryContainer = c(0xDCE5D5), onSecondaryContainer = c(0x1F3022),
         outline = c(0xCFCBBA), error = c(0xB3261E)
+    )
+    AppTheme.MURUGAR -> darkColorScheme(
+        primary = c(0xF2BE54), onPrimary = c(0x261800),
+        background = c(0x0E0B09), onBackground = c(0xF7EFE0),
+        surface = c(0x0E0B09), onSurface = c(0xF7EFE0),
+        surfaceVariant = c(0x211912), onSurfaceVariant = c(0xCBB99D),
+        surfaceContainer = c(0x16110D), surfaceContainerHigh = c(0x261D15),
+        secondaryContainer = c(0x3D2C13), onSecondaryContainer = c(0xFFE3A8),
+        tertiary = c(0xD9483B), onTertiary = c(0xFFFFFF),
+        outline = c(0x554229), error = c(0xF2B8B5)
     )
 }

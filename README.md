@@ -1,19 +1,14 @@
-# Remind Me (Android)
+# OM (Android)
 
 Minimal reminder app with an in-app "call reminder": at the scheduled time an incoming-call style
 screen appears; answering plays your recorded message or speaks typed text with a chosen TTS voice.
 Free and offline. No premium, billing or promo codes.
 
-**Status: source written, NOT yet compiled or run.** It was authored in an environment with no
-Android SDK or network access to Google/Maven, so nothing has been built, installed or tested.
-Expect to fix a few compile errors on the first build.
-
 ## Build the APK
 
 ### Option A: GitHub Actions (no local setup)
-1. Create a GitHub repo and push this folder.
-2. Open the **Actions** tab, run **Build APK** (it also runs on every push).
-3. Download the `RemindMe-apks` artifact: `RemindMe.apk` (release) and `RemindMe-debug.apk`.
+1. Push to GitHub (`main` branch).
+2. Open the **Actions** tab or **Releases** page to download `OM.apk` (release) and `OM-debug.apk`.
 
 The release APK is signed with the debug key unless you add repository secrets
 `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. A debug-signed APK installs

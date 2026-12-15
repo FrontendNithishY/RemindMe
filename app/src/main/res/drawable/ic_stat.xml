@@ -3,15 +3,8 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- Minimalist Murugar Vel notification silhouette -->
     <path
-        android:pathData="M12,3a9,9 0 1,0 0.01,0z"
-        android:strokeWidth="2"
-        android:strokeColor="#FFFFFF"
-        android:fillColor="#00000000" />
-    <path
-        android:pathData="M12,7 L12,12 L15.5,14"
-        android:strokeWidth="2"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,2 C10.4,5.4 7.5,8.7 7.5,12.2 C7.5,14.8 9.2,16.7 11.1,17.2 L11.1,22 L12.9,22 L12.9,17.2 C14.8,16.7 16.5,14.8 16.5,12.2 C16.5,8.7 13.6,5.4 12,2 Z" />
 </vector>

@@ -1,5 +1,6 @@
 package com.remindme.app.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,9 +10,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
@@ -34,10 +36,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.remindme.app.R
 import com.remindme.app.data.Reminder
 import com.remindme.app.data.Status
 import com.remindme.app.data.Type
@@ -50,6 +55,8 @@ import java.time.ZoneOffset
 fun HistoryScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit) {
     val list by vm.reminders.collectAsState()
     val is24h by vm.is24h.collectAsState()
+    val theme by vm.theme.collectAsState()
+    val defaultSnooze by vm.snoozeMinutes.collectAsState()
 
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<String?>(null) }
@@ -57,22 +64,34 @@ fun HistoryScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit) {
     var dateFilter by remember { mutableStateOf<LocalDate?>(null) }
     var showPicker by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<Reminder?>(null) }
+    var toSnooze by remember { mutableStateOf<Reminder?>(null) }
 
     val now = System.currentTimeMillis()
     val shown = list
         .filter { query.isBlank() || it.title.contains(query, true) || it.description.contains(query, true) }
-        .filter { statusFilter == null || displayStatus(it, now) == statusFilter }
+        .filter {
+            val ds = displayStatus(it, now)
+            statusFilter == null || ds == statusFilter || (statusFilter == "UPCOMING" && ds == "SNOOZED")
+        }
         .filter { typeFilter == null || it.type == typeFilter }
-        .filter { dateFilter == null || it.date() == dateFilter }
-        .sortedByDescending { it.triggerAt }
+        .filter { dateFilter == null || it.effectiveDate(now) == dateFilter }
+        .sortedByDescending { it.effectiveTriggerAt(now) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Text(
-            "History",
+        Row(
             modifier = Modifier.padding(top = 20.dp, bottom = 12.dp),
-            fontSize = 24.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "History",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (theme == AppTheme.MURUGAR) {
+                Spacer(Modifier.width(8.dp))
+                MurugarVelBadge(20.dp)
+            }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -117,8 +136,17 @@ fun HistoryScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit) {
             items(shown.size) { i ->
                 val r = shown[i]
                 ReminderRow(r, is24h, onClick = { onEdit(r) }) {
-                    IconButton(onClick = { toDelete = r }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Delete")
+                    Row {
+                        IconButton(onClick = { toSnooze = r }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_snooze),
+                                contentDescription = "Snooze",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(onClick = { toDelete = r }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete")
+                        }
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
@@ -140,6 +168,18 @@ fun HistoryScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit) {
             },
             dismissButton = { TextButton(onClick = { showPicker = false }) { Text("Cancel") } }
         ) { DatePicker(state = state) }
+    }
+
+    toSnooze?.let { r ->
+        SnoozeDialog(
+            reminderTitle = r.title,
+            defaultMinutes = defaultSnooze,
+            onDismiss = { toSnooze = null },
+            onSnooze = { mins ->
+                vm.snooze(r, mins)
+                toSnooze = null
+            }
+        )
     }
 
     toDelete?.let { r ->
