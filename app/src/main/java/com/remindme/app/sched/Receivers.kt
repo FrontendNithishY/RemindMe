@@ -3,7 +3,9 @@ package com.remindme.app.sched
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import com.remindme.app.RemindMeApp
+import com.remindme.app.data.Reminder
 import com.remindme.app.data.Repeat
 import com.remindme.app.data.SettingsStore
 import com.remindme.app.data.Status
@@ -19,6 +21,11 @@ class ReminderReceiver : BroadcastReceiver() {
         if (id < 0) return
         val isSnooze = intent.getBooleanExtra(ReminderScheduler.EXTRA_SNOOZE, false)
         val app = context.applicationContext
+        val pm = app.getSystemService(PowerManager::class.java)
+        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OM:ReminderWake").apply {
+            setReferenceCounted(false)
+            acquire(15_000L)
+        }
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -30,7 +37,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
                     if (isSnooze) {
                         if (r.snoozeTriggerAt == null) return@launch
-                        Notifier.show(app, r, defaultSnooze, isSnooze = true, occurrenceNumber = r.repeatCount)
+                        dispatchAlert(app, pm, r, defaultSnooze, isSnooze = true, occurrenceNumber = r.repeatCount)
                         val hasFutureRepeat = r.repeatType != Repeat.NEVER &&
                             r.triggerAt > now &&
                             (r.repeatLimit == 0 || r.repeatCount < r.repeatLimit)
@@ -41,7 +48,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         }
                     } else {
                         val newCount = if (r.repeatType == Repeat.NEVER) r.repeatCount else r.repeatCount + 1
-                        Notifier.show(app, r, defaultSnooze, isSnooze = false, occurrenceNumber = newCount)
+                        dispatchAlert(app, pm, r, defaultSnooze, isSnooze = false, occurrenceNumber = newCount)
                         val hasMore = r.repeatType != Repeat.NEVER &&
                             (r.repeatLimit == 0 || newCount < r.repeatLimit)
                         val next = if (hasMore) ReminderScheduler.nextTrigger(r.triggerAt, r.repeatType, now) else null
@@ -70,8 +77,32 @@ class ReminderReceiver : BroadcastReceiver() {
                     }
                 }
             } finally {
+                if (wakeLock.isHeld) runCatching { wakeLock.release() }
                 pending.finish()
             }
+        }
+    }
+
+    private fun dispatchAlert(
+        app: Context,
+        pm: PowerManager,
+        r: Reminder,
+        defaultSnooze: Int,
+        isSnooze: Boolean,
+        occurrenceNumber: Int
+    ) {
+        if (r.type == Type.CALL) {
+            if (!pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                val screenWake = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "OM:ScreenWake"
+                )
+                runCatching { screenWake.acquire(4_000L) }
+            }
+            CallForegroundService.startIncoming(app, r, defaultSnooze, occurrenceNumber, isSnooze)
+        } else {
+            Notifier.show(app, r, defaultSnooze, isSnooze = isSnooze, occurrenceNumber = occurrenceNumber)
         }
     }
 }

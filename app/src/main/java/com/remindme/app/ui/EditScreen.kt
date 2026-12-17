@@ -477,6 +477,9 @@ fun EditScreen(
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)
         )
+        if (type == Type.CALL) {
+            LockScreenCallBanner(modifier = Modifier.padding(top = 8.dp))
+        }
 
         Label("Sound")
         val ringLabel = remember(ringtoneUri) {

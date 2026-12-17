@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.remindme.app.R
@@ -146,11 +147,14 @@ object Notifier {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             b.setCategory(NotificationCompat.CATEGORY_CALL)
-                .setFullScreenIntent(pi, true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setTimeoutAfter(60_000)
                 .addAction(0, "Answer", answerPi)
                 .addAction(0, "Snooze ${defaultSnoozeMinutes}m", snoozePendingIntent(ctx, r.id, defaultSnoozeMinutes, 2))
                 .addAction(0, "Dismiss", statusPendingIntent(ctx, r.id, SnoozeReceiver.ACTION_DISMISS, 3))
+            val canFsi = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                nm.canUseFullScreenIntent()
+            if (canFsi) b.setFullScreenIntent(pi, true)
         } else {
             b.setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .addAction(0, "Snooze ${defaultSnoozeMinutes}m", snoozePendingIntent(ctx, r.id, defaultSnoozeMinutes, 2))
@@ -162,5 +166,8 @@ object Notifier {
 
     fun cancel(ctx: Context, id: Long) {
         ctx.getSystemService(NotificationManager::class.java).cancel(id.toInt())
+        if (CallForegroundService.activeCallId == id) {
+            CallForegroundService.stop(ctx)
+        }
     }
 }

@@ -8,14 +8,18 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import java.io.File
 
-/** Thin wrapper over Android TextToSpeech. Voices come from whatever engine is installed. */
+/** Thin wrapper over Android TextToSpeech with optional pre-synthesis for instant playback. */
 class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
     private val main = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var queued: (() -> Unit)? = null
     private var utteranceSeq = 0
     private var activeUtteranceId: String? = null
+    private var onSpeakDone: (() -> Unit)? = null
+    private var onSynthDone: ((Boolean) -> Unit)? = null
+    private var synthFile: File? = null
 
     @Volatile
     var ready = false
@@ -39,6 +43,46 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId != activeUtteranceId) return
+                        activeUtteranceId = null
+                        val synthCb = onSynthDone
+                        val speakCb = onSpeakDone
+                        onSynthDone = null
+                        onSpeakDone = null
+                        if (synthCb != null) {
+                            val ok = synthFile?.let { it.exists() && it.length() > 44L } == true
+                            main.post { synthCb(ok) }
+                        } else if (speakCb != null) {
+                            main.post(speakCb)
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId != activeUtteranceId) return
+                        activeUtteranceId = null
+                        val synthCb = onSynthDone
+                        val speakCb = onSpeakDone
+                        onSynthDone = null
+                        onSpeakDone = null
+                        if (synthCb != null) {
+                            main.post { synthCb(false) }
+                        } else if (speakCb != null) {
+                            main.post(speakCb)
+                        }
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        if (utteranceId == activeUtteranceId) {
+                            activeUtteranceId = null
+                            onSynthDone = null
+                            onSpeakDone = null
+                        }
+                    }
+                })
                 ready = true
                 main.post {
                     queued?.invoke()
@@ -60,6 +104,39 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
         emptyList()
     }
 
+    /** Pre-renders [text] into [outFile] while ringing so playback starts instantaneously on answer. */
+    fun preSynthesize(
+        text: String,
+        voiceName: String?,
+        speed: Float,
+        pitch: Float,
+        outFile: File,
+        onReady: (Boolean) -> Unit
+    ) {
+        val task = {
+            val t = tts
+            if (t == null || failed || text.isBlank()) {
+                main.post { onReady(false) }
+            } else {
+                configure(t, voiceName, speed, pitch)
+                val uid = "synth_${++utteranceSeq}"
+                activeUtteranceId = uid
+                onSpeakDone = null
+                onSynthDone = onReady
+                synthFile = outFile
+                val res = runCatching {
+                    t.synthesizeToFile(text, Bundle(), outFile, uid)
+                }.getOrDefault(TextToSpeech.ERROR)
+                if (res == TextToSpeech.ERROR) {
+                    activeUtteranceId = null
+                    onSynthDone = null
+                    main.post { onReady(false) }
+                }
+            }
+        }
+        if (ready || failed) task() else queued = task
+    }
+
     fun speak(
         text: String,
         voiceName: String?,
@@ -70,6 +147,15 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
     ) {
         if (ready || failed) doSpeak(text, voiceName, speed, pitch, volume, onDone)
         else queued = { doSpeak(text, voiceName, speed, pitch, volume, onDone) }
+    }
+
+    private fun configure(t: TextToSpeech, voiceName: String?, speed: Float, pitch: Float) {
+        if (voiceName != null) {
+            runCatching { t.voices?.firstOrNull { it.name == voiceName } }
+                .getOrNull()?.let { t.voice = it }
+        }
+        t.setSpeechRate(speed)
+        t.setPitch(pitch)
     }
 
     private fun doSpeak(
@@ -85,41 +171,19 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
             main.post(onDone)
             return
         }
-        if (voiceName != null) {
-            runCatching { t.voices?.firstOrNull { it.name == voiceName } }
-                .getOrNull()?.let { t.voice = it }
-        }
-        t.setSpeechRate(speed)
-        t.setPitch(pitch)
+        configure(t, voiceName, speed, pitch)
         val uid = "remindme_${++utteranceSeq}"
         activeUtteranceId = uid
-        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) {
-                if (utteranceId != activeUtteranceId) return
-                activeUtteranceId = null
-                main.post(onDone)
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                if (utteranceId != activeUtteranceId) return
-                activeUtteranceId = null
-                main.post(onDone)
-            }
-
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                if (utteranceId == activeUtteranceId) {
-                    activeUtteranceId = null
-                }
-            }
-        })
+        onSynthDone = null
+        synthFile = null
+        onSpeakDone = onDone
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
         }
         val r = t.speak(text, TextToSpeech.QUEUE_FLUSH, params, uid)
         if (r == TextToSpeech.ERROR) {
             activeUtteranceId = null
+            onSpeakDone = null
             main.post(onDone)
         }
     }
@@ -127,12 +191,16 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
     fun stop() {
         queued = null
         activeUtteranceId = null
+        onSpeakDone = null
+        onSynthDone = null
         runCatching { tts?.stop() }
     }
 
     fun shutdown() {
         queued = null
         activeUtteranceId = null
+        onSpeakDone = null
+        onSynthDone = null
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
         tts = null

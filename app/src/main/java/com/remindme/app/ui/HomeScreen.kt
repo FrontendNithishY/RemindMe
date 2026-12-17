@@ -97,6 +97,7 @@ fun HomeScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit, onSettings: () -> 
                 }
             }
             Spacer(Modifier.height(16.dp))
+            LockScreenCallBanner()
         }
 
         if (active.isEmpty() && done.isEmpty()) {

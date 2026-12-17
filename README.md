@@ -23,7 +23,7 @@ Open the folder, let it sync, then Build > Build APK(s). (Needs JDK 17, Android 
 To install: copy the APK to the phone and open it (allow "install unknown apps").
 
 ## Version
-1.3.0 (versionCode 4), applicationId `com.remindme.app`, minSdk 26, targetSdk 35.
+1.4.0 (versionCode 5), applicationId `com.remindme.app`, minSdk 26, targetSdk 35.
 
 ## Permissions
 | Permission | Why |
@@ -31,7 +31,9 @@ To install: copy the APK to the phone and open it (allow "install unknown apps")
 | POST_NOTIFICATIONS | Show reminders (Android 13+) |
 | RECORD_AUDIO | Record voice messages |
 | MODIFY_AUDIO_SETTINGS | Switch call reminder playback between Receiver (earpiece) and Speaker |
-| USE_FULL_SCREEN_INTENT | Show the call screen over the lock screen (Android 14+ lets the user revoke it; Settings shows its state) |
+| WAKE_LOCK | Wake the device reliably when a scheduled reminder fires |
+| FOREGROUND_SERVICE / FOREGROUND_SERVICE_PHONE_CALL / MANAGE_OWN_CALLS | Keep CallStyle incoming & active call reminders running cleanly over the lock screen |
+| USE_FULL_SCREEN_INTENT | Show the call screen over the lock screen (Android 14+ lets the user revoke it; Home & Settings prompt to allow it) |
 | RECEIVE_BOOT_COMPLETED | Re-create alarms after reboot, time/zone change, app update |
 
 Alarms use `AlarmManager.setAlarmClock()`, which fires on time in Doze and needs no exact-alarm
