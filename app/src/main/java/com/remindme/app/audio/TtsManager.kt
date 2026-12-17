@@ -113,7 +113,7 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
         outFile: File,
         onReady: (Boolean) -> Unit
     ) {
-        val task = {
+        val task: () -> Unit = {
             val t = tts
             if (t == null || failed || text.isBlank()) {
                 main.post { onReady(false) }
