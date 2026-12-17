@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import androidx.activity.compose.BackHandler
@@ -82,6 +83,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 private enum class Source { RECORDED, TYPED }
 
@@ -135,6 +137,7 @@ fun EditScreen(
     var speechLang by remember { mutableStateOf(existing?.speechLang) }
     var speed by remember { mutableFloatStateOf(existing?.speechSpeed ?: 1f) }
     var pitch by remember { mutableFloatStateOf(existing?.speechPitch ?: 1f) }
+    var volume by remember { mutableFloatStateOf((existing?.volume ?: 1f).coerceIn(0.1f, 1f)) }
 
     var error by remember { mutableStateOf<String?>(null) }
     var showDate by remember { mutableStateOf(false) }
@@ -300,6 +303,7 @@ fun EditScreen(
             speechLang = speechLang,
             speechSpeed = speed,
             speechPitch = pitch,
+            volume = volume,
             repeatType = repeat,
             repeatLimit = finalRepeatLimit,
             repeatCount = finalRepeatCount,
@@ -517,12 +521,35 @@ fun EditScreen(
                 } else {
                     val uri = Notifier.usableUri(ctx, ringtoneUri)
                         ?: android.provider.Settings.System.DEFAULT_NOTIFICATION_URI
-                    previewTone = RingtoneManager.getRingtone(ctx, uri)?.also { it.play() }
+                    previewTone = RingtoneManager.getRingtone(ctx, uri)?.also {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.volume = volume
+                        it.play()
+                    }
                 }
             }) { Text(if (previewTone != null) "Stop preview" else "Preview") }
             if (ringtoneUri != null) {
                 TextButton(onClick = { ringtoneUri = null }) { Text("Use default") }
             }
+        }
+
+        Label("Volume")
+        Text("${(volume * 100).roundToInt()}%", fontSize = 13.sp)
+        Slider(
+            value = volume,
+            onValueChange = {
+                volume = it
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    runCatching { previewTone?.volume = it }
+                }
+            },
+            valueRange = 0.1f..1.0f
+        )
+        if (type == Type.NORMAL) {
+            Text(
+                "Applies to sound preview; normal notifications follow device notification volume.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         if (type != Type.NORMAL) {
@@ -562,7 +589,7 @@ fun EditScreen(
                                         playingRec = false
                                     } else {
                                         playingRec = true
-                                        player.play(recordingPath!!) { playingRec = false }
+                                        player.play(recordingPath!!, volume = volume) { playingRec = false }
                                     }
                                 }) { Text(if (playingRec) "Stop" else "Play") }
                             }
@@ -614,7 +641,7 @@ fun EditScreen(
                     Button(onClick = {
                         tts.speak(
                             speechText.ifBlank { "This is how your reminder will sound." },
-                            voiceName, speed, pitch
+                            voiceName, speed, pitch, volume
                         ) {}
                     }) { Text("Preview voice") }
                     TextButton(onClick = {

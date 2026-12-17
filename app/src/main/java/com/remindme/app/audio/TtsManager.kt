@@ -2,6 +2,7 @@ package com.remindme.app.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -13,6 +14,8 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
     private val main = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var queued: (() -> Unit)? = null
+    private var utteranceSeq = 0
+    private var activeUtteranceId: String? = null
 
     @Volatile
     var ready = false
@@ -62,10 +65,11 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
         voiceName: String?,
         speed: Float,
         pitch: Float,
+        volume: Float = 1f,
         onDone: () -> Unit
     ) {
-        if (ready || failed) doSpeak(text, voiceName, speed, pitch, onDone)
-        else queued = { doSpeak(text, voiceName, speed, pitch, onDone) }
+        if (ready || failed) doSpeak(text, voiceName, speed, pitch, volume, onDone)
+        else queued = { doSpeak(text, voiceName, speed, pitch, volume, onDone) }
     }
 
     private fun doSpeak(
@@ -73,6 +77,7 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
         voiceName: String?,
         speed: Float,
         pitch: Float,
+        volume: Float,
         onDone: () -> Unit
     ) {
         val t = tts
@@ -86,28 +91,48 @@ class TtsManager(ctx: Context, private val useCommunication: Boolean = false) {
         }
         t.setSpeechRate(speed)
         t.setPitch(pitch)
+        val uid = "remindme_${++utteranceSeq}"
+        activeUtteranceId = uid
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
+                if (utteranceId != activeUtteranceId) return
+                activeUtteranceId = null
                 main.post(onDone)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                if (utteranceId != activeUtteranceId) return
+                activeUtteranceId = null
                 main.post(onDone)
             }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                if (utteranceId == activeUtteranceId) {
+                    activeUtteranceId = null
+                }
+            }
         })
-        val r = t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "remindme")
-        if (r == TextToSpeech.ERROR) main.post(onDone)
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
+        }
+        val r = t.speak(text, TextToSpeech.QUEUE_FLUSH, params, uid)
+        if (r == TextToSpeech.ERROR) {
+            activeUtteranceId = null
+            main.post(onDone)
+        }
     }
 
     fun stop() {
         queued = null
+        activeUtteranceId = null
         runCatching { tts?.stop() }
     }
 
     fun shutdown() {
         queued = null
+        activeUtteranceId = null
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
         tts = null

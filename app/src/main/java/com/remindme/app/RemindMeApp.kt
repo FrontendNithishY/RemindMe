@@ -15,10 +15,16 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE reminders ADD COLUMN volume REAL NOT NULL DEFAULT 1.0")
+    }
+}
+
 class RemindMeApp : Application() {
     val repo: Repository by lazy {
         val db = Room.databaseBuilder(this, AppDatabase::class.java, "remindme.db")
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
         Repository(db.dao())
     }

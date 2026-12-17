@@ -36,8 +36,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +59,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -76,11 +75,12 @@ import com.remindme.app.sched.Notifier
 import com.remindme.app.sched.ReminderScheduler
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.ceil
 
 /**
- * In-app simulated incoming call. It is NOT a telephone call and supports switching playback
- * between the device Speaker and Receiver (earpiece).
- * Voice-type reminders open this screen already "answered" and start speaking immediately.
+ * In-app simulated incoming call. Defaults to Receiver (earpiece) audio routing with optional
+ * Speaker toggle, honors per-reminder volume, and loops the reminder message with a 3.5 s pause
+ * until the user ends the call.
  */
 class CallActivity : ComponentActivity() {
     companion object {
@@ -88,6 +88,7 @@ class CallActivity : ComponentActivity() {
         const val EXTRA_TRIGGER = "trigger"
         const val EXTRA_AUTO = "auto"
         private const val RING_TIMEOUT_MS = 60_000L
+        private const val REPEAT_DELAY_MS = 3_500L
     }
 
     private enum class Phase { LOADING, RINGING, ANSWERED }
@@ -96,8 +97,12 @@ class CallActivity : ComponentActivity() {
     private var reminder by mutableStateOf<Reminder?>(null)
     private var phase by mutableStateOf(Phase.LOADING)
     private var playing by mutableStateOf(false)
-    private var useSpeaker by mutableStateOf(true)
+    private var waitingNextRepeat by mutableStateOf(false)
+    private var useSpeaker by mutableStateOf(false)
     private var ownCommunicationMode = false
+    private var savedVoiceVolume: Int? = null
+    private var activeGain = 1f
+    private var shouldLoopPlayback = false
     private var note by mutableStateOf<String?>(null)
 
     private val player = AudioPlayer()
@@ -106,6 +111,12 @@ class CallActivity : ComponentActivity() {
     private var focus: AudioFocusRequest? = null
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { finishCall(Status.MISSED) }
+    private val repeatRunnable = Runnable {
+        waitingNextRepeat = false
+        if (phase == Phase.ANSWERED && shouldLoopPlayback && !isFinishing && !isDestroyed) {
+            playOnce()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -134,6 +145,7 @@ class CallActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         stopEverything()
+        useSpeaker = false
         load()
     }
 
@@ -184,9 +196,39 @@ class CallActivity : ComponentActivity() {
         }
     }
 
-    private fun releaseAudioRoute() {
-        if (!ownCommunicationMode) return
+    /** Applies the reminder's configured volume once per call and restores it on exit. */
+    private fun applyCallVolume(targetVolume: Float): Float {
+        val clamped = targetVolume.coerceIn(0.1f, 1f)
         val am = getSystemService(AudioManager::class.java)
+        if (savedVoiceVolume == null) {
+            savedVoiceVolume = runCatching { am.getStreamVolume(AudioManager.STREAM_VOICE_CALL) }.getOrNull()
+        }
+        return runCatching {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(1)
+            val min = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(1)
+            } else {
+                1
+            }.coerceAtMost(max)
+            val desired = ceil(max * clamped).toInt().coerceIn(min, max)
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, desired, 0)
+            val actual = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+            if (actual > 0) {
+                val streamRatio = actual.toFloat() / max.toFloat()
+                (clamped / streamRatio).coerceIn(0.1f, 1f)
+            } else {
+                clamped
+            }
+        }.getOrDefault(clamped)
+    }
+
+    private fun releaseAudioRoute() {
+        val am = getSystemService(AudioManager::class.java)
+        savedVoiceVolume?.let { prev ->
+            runCatching { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, prev, 0) }
+        }
+        savedVoiceVolume = null
+        if (!ownCommunicationMode) return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice()
@@ -225,6 +267,7 @@ class CallActivity : ComponentActivity() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 isLooping = true
+                volume = r.volume.coerceIn(0.1f, 1f)
             } else {
                 @Suppress("DEPRECATION")
                 streamType = AudioManager.STREAM_RING
@@ -243,7 +286,7 @@ class CallActivity : ComponentActivity() {
         stopRinging()
         reminder?.let { Notifier.cancel(this, it.id) }
         phase = Phase.ANSWERED
-        play()
+        startPlaybackLoop()
     }
 
     private fun snoozeCall(minutes: Int) {
@@ -260,6 +303,7 @@ class CallActivity : ComponentActivity() {
     }
 
     private fun requestFocus(): Boolean {
+        if (focus != null) return true
         val am = getSystemService(AudioManager::class.java)
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(
@@ -274,8 +318,12 @@ class CallActivity : ComponentActivity() {
                 ) runOnUiThread { stopPlayback() }
             }
             .build()
-        focus = req
-        return am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return if (am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            focus = req
+            true
+        } else {
+            false
+        }
     }
 
     private fun abandonFocus() {
@@ -283,43 +331,77 @@ class CallActivity : ComponentActivity() {
         focus = null
     }
 
-    private fun play() {
+    private fun startPlaybackLoop() {
+        shouldLoopPlayback = true
+        playOnce()
+    }
+
+    private fun playOnce() {
         val r = reminder ?: return
-        stopPlayback()
+        handler.removeCallbacks(repeatRunnable)
+        waitingNextRepeat = false
+        player.stop()
+        tts?.stop()
+        playing = false
         note = null
+
         if (inRealPhoneCall()) {
+            shouldLoopPlayback = false
             note = "A phone call is in progress, so audio was not played."
             return
         }
         applyAudioRoute(useSpeaker)
+        if (savedVoiceVolume == null) {
+            activeGain = applyCallVolume(r.volume)
+        }
         if (!requestFocus()) {
+            shouldLoopPlayback = false
             note = "Another app is using audio right now. Tap Replay to try again."
             return
         }
+
         val path = r.recordingPath
         if (path != null && File(path).exists()) {
             playing = true
-            player.play(path, useCommunication = true) { onFinished() }
+            player.play(path, useCommunication = true, volume = activeGain) {
+                onUtteranceFinished(hadError = false)
+            }
         } else if (r.speechText.isNotBlank()) {
             playing = true
             val t = tts ?: TtsManager(this, useCommunication = true).also { tts = it }
-            t.speak(r.speechText, r.voiceName, r.speechSpeed, r.speechPitch) {
-                if (t.failed) note = "Text-to-speech is not available on this device."
-                onFinished()
+            t.speak(r.speechText, r.voiceName, r.speechSpeed, r.speechPitch, activeGain) {
+                if (t.failed) {
+                    note = "Text-to-speech is not available on this device."
+                    onUtteranceFinished(hadError = true)
+                } else {
+                    onUtteranceFinished(hadError = false)
+                }
             }
         } else {
+            shouldLoopPlayback = false
             note = if (path != null) "The recorded message file is missing."
             else "This reminder has no message."
             abandonFocus()
         }
     }
 
-    private fun onFinished() {
+    private fun onUtteranceFinished(hadError: Boolean) {
         playing = false
-        abandonFocus()
+        if (!hadError && phase == Phase.ANSWERED && shouldLoopPlayback && !isFinishing && !isDestroyed) {
+            waitingNextRepeat = true
+            handler.removeCallbacks(repeatRunnable)
+            handler.postDelayed(repeatRunnable, REPEAT_DELAY_MS)
+        } else {
+            shouldLoopPlayback = false
+            waitingNextRepeat = false
+            abandonFocus()
+        }
     }
 
     private fun stopPlayback() {
+        shouldLoopPlayback = false
+        waitingNextRepeat = false
+        handler.removeCallbacks(repeatRunnable)
         player.stop()
         tts?.stop()
         playing = false
@@ -365,6 +447,7 @@ class CallActivity : ComponentActivity() {
     private fun CallContent(is24h: Boolean, defaultSnooze: Int, isMurugar: Boolean) {
         val r = reminder
         var showSnoozeDialog by remember { mutableStateOf(false) }
+        val loopActive = playing || waitingNextRepeat
 
         BackHandler { finishCall(Status.DISMISSED) }
         Column(
@@ -387,9 +470,9 @@ class CallActivity : ComponentActivity() {
                 if (phase == Phase.RINGING) "Incoming reminder" else "Reminder",
                 fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(40.dp))
-            Pulse(active = phase == Phase.RINGING || playing, isMurugar = isMurugar)
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(36.dp))
+            Pulse(active = phase == Phase.RINGING || loopActive, isMurugar = isMurugar)
+            Spacer(Modifier.height(36.dp))
             Text(
                 r?.title ?: "",
                 fontSize = 28.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
@@ -416,6 +499,14 @@ class CallActivity : ComponentActivity() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (phase == Phase.ANSWERED && loopActive) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (waitingNextRepeat) "Repeating in 3.5s…" else "Repeating until call ends",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             note?.let {
                 Spacer(Modifier.height(16.dp))
@@ -428,28 +519,48 @@ class CallActivity : ComponentActivity() {
                     useSpeaker = useSpeaker,
                     onSelect = { setAudioOutput(it) }
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(22.dp))
             }
 
             if (phase == Phase.RINGING) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = { finishCall(Status.DISMISSED) },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
-                    ) { Text("Dismiss", color = Color.White) }
-                    FilledTonalButton(
-                        onClick = { snoozeCall(defaultSnooze) },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Snooze ${defaultSnooze}m") }
-                    Button(
-                        onClick = { answer() },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
-                    ) { Text("Answer", color = Color.White) }
+                    CircleCallButton(
+                        iconRes = R.drawable.ic_call_end,
+                        contentDescription = "Decline",
+                        containerColor = Color(0xFFE51919),
+                        size = 68.dp,
+                        iconSize = 32.dp,
+                        onClick = { finishCall(Status.DISMISSED) }
+                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircleCallButton(
+                            iconRes = R.drawable.ic_snooze,
+                            contentDescription = "Snooze $defaultSnooze minutes",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            size = 54.dp,
+                            iconSize = 24.dp,
+                            onClick = { snoozeCall(defaultSnooze) }
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${defaultSnooze}m",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    CircleCallButton(
+                        iconRes = R.drawable.ic_call_accept,
+                        contentDescription = "Answer",
+                        containerColor = Color(0xFF0B9E3A),
+                        size = 68.dp,
+                        iconSize = 32.dp,
+                        onClick = { answer() }
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 TextButton(onClick = {
@@ -461,23 +572,29 @@ class CallActivity : ComponentActivity() {
             } else if (phase == Phase.ANSWERED) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (playing) {
+                    if (loopActive) {
                         OutlinedButton(
                             onClick = { stopPlayback() }, modifier = Modifier.weight(1f)
                         ) { Text("Stop") }
                     } else {
                         OutlinedButton(
-                            onClick = { play() }, modifier = Modifier.weight(1f)
+                            onClick = { startPlaybackLoop() }, modifier = Modifier.weight(1f)
                         ) { Text("Replay") }
                     }
                     FilledTonalButton(
                         onClick = { showSnoozeDialog = true }, modifier = Modifier.weight(1f)
                     ) { Text("Snooze") }
-                    Button(
-                        onClick = { finishCall(Status.COMPLETED) }, modifier = Modifier.weight(1f)
-                    ) { Text("Done") }
+                    CircleCallButton(
+                        iconRes = R.drawable.ic_call_end,
+                        contentDescription = "End call",
+                        containerColor = Color(0xFFE51919),
+                        size = 56.dp,
+                        iconSize = 26.dp,
+                        onClick = { finishCall(Status.COMPLETED) }
+                    )
                 }
             }
         }
@@ -492,6 +609,33 @@ class CallActivity : ComponentActivity() {
                     snoozeCall(mins)
                 }
             )
+        }
+    }
+
+    @Composable
+    private fun CircleCallButton(
+        iconRes: Int,
+        contentDescription: String,
+        containerColor: Color,
+        iconTint: Color = Color.White,
+        size: Dp,
+        iconSize: Dp,
+        onClick: () -> Unit
+    ) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = containerColor,
+            modifier = Modifier.size(size)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = contentDescription,
+                    tint = iconTint,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
         }
     }
 

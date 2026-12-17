@@ -23,7 +23,7 @@ Open the folder, let it sync, then Build > Build APK(s). (Needs JDK 17, Android 
 To install: copy the APK to the phone and open it (allow "install unknown apps").
 
 ## Version
-1.2.0 (versionCode 3), applicationId `com.remindme.app`, minSdk 26, targetSdk 35.
+1.3.0 (versionCode 4), applicationId `com.remindme.app`, minSdk 26, targetSdk 35.
 
 ## Permissions
 | Permission | Why |

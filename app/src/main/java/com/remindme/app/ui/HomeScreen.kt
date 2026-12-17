@@ -39,6 +39,7 @@ import com.remindme.app.R
 import com.remindme.app.data.Reminder
 import com.remindme.app.data.Status
 import java.time.LocalDate
+import kotlin.math.roundToInt
 
 @Composable
 fun HomeScreen(vm: MainViewModel, onEdit: (Reminder) -> Unit, onSettings: () -> Unit) {
@@ -202,8 +203,9 @@ fun ReminderRow(
                 fontSize = 13.sp,
                 color = if (snoozed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val volSuffix = if (r.volume < 0.99f) " · vol ${(r.volume * 100).roundToInt()}%" else ""
             Text(
-                "${typeLabel(r.type)}${repeatSummary(r)} · ${statusLabel(displayStatus(r, now))}",
+                "${typeLabel(r.type)}${repeatSummary(r)}$volSuffix · ${statusLabel(displayStatus(r, now))}",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -5,11 +5,18 @@ import android.media.MediaPlayer
 
 class AudioPlayer {
     private var mp: MediaPlayer? = null
+    private var sessionId = 0
 
     val isPlaying get() = runCatching { mp?.isPlaying == true }.getOrDefault(false)
 
-    fun play(path: String, useCommunication: Boolean = false, onDone: () -> Unit) {
+    fun play(
+        path: String,
+        useCommunication: Boolean = false,
+        volume: Float = 1f,
+        onDone: () -> Unit
+    ) {
         stop()
+        val token = ++sessionId
         val p = MediaPlayer()
         try {
             val usage = if (useCommunication) {
@@ -25,25 +32,30 @@ class AudioPlayer {
             )
             p.setDataSource(path)
             p.setOnCompletionListener {
+                if (token != sessionId) return@setOnCompletionListener
                 stop()
                 onDone()
             }
             p.setOnErrorListener { _, _, _ ->
+                if (token != sessionId) return@setOnErrorListener true
                 stop()
                 onDone()
                 true
             }
             p.prepare()
+            val v = volume.coerceIn(0f, 1f)
+            p.setVolume(v, v)
             p.start()
             mp = p
         } catch (e: Exception) {
             runCatching { p.release() }
             mp = null
-            onDone()
+            if (token == sessionId) onDone()
         }
     }
 
     fun stop() {
+        sessionId++
         val p = mp
         mp = null
         if (p != null) {

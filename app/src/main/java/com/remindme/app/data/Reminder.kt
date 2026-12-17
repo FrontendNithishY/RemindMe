@@ -46,6 +46,7 @@ data class Reminder(
     val speechLang: String? = null,
     val speechSpeed: Float = 1f,
     val speechPitch: Float = 1f,
+    val volume: Float = 1f,
     val repeatType: String = Repeat.NEVER,
     /** Total occurrences to trigger when repeating; 0 means unlimited (forever). */
     val repeatLimit: Int = 0,
@@ -85,7 +86,7 @@ interface ReminderDao {
     suspend fun setStatus(id: Long, status: String, now: Long)
 }
 
-@Database(entities = [Reminder::class], version = 2, exportSchema = false)
+@Database(entities = [Reminder::class], version = 3, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): ReminderDao
 }
